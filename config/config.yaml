@@ -1,0 +1,130 @@
+# config/config.yaml
+experiment:
+  name: "graphrag_eval_v1"
+  global_seed: 42
+  document_disjoint_split: [0.70, 0.10, 0.20]   # train/dev/test
+
+# Quarter-scale smoke profile. This is intended for an end-to-end validation
+# run on a laptop, not the final publication run. Set corpus_fraction to 1.0,
+# remove max_reader_queries, and restore the full counts below for final results.
+execution:
+  profile: "quarter"
+  corpus_fraction: 0.25
+  max_reader_queries: 16
+  cache_phase3_extraction: true
+  rebel_batch_size: 8
+
+paths:
+  raw_dir:        "/app/data/raw"
+  interim_dir:    "/app/data/interim"
+  processed_dir:  "/app/data/processed"
+  benchmarks_dir: "/app/data/benchmarks"
+  indexes_dir:    "/app/data/indexes"
+  artifacts_dir:  "/app/artifacts"
+  logs_dir:       "/app/logs"
+
+chunking:
+  size_tokens: 256
+  overlap_tokens: 32
+  tokenizer: "cl100k_base"   # tiktoken; ensures consistent token boundaries
+
+embedding:
+  primary_model:    "BAAI/bge-small-en-v1.5"     # 384-dim, frozen
+  secondary_model:  "sentence-transformers/all-MiniLM-L6-v2"  # 384-dim, sensitivity
+  dim: 384
+  batch_size: 64
+  normalize: true
+
+extraction:
+  backend: "rebel"            # one of: rebel | ollama_llm | openai_llm
+  rebel_model: "Babelscape/rebel-large"
+  rebel_max_length: 256
+  rebel_num_beams: 3
+  ollama_model: "llama3.1:8b-instruct-q4_K_M"
+  openai_model: "gpt-4o-mini"
+
+ontology:
+  nodes:   [Document, Chunk, Entity, Claim, Topic, Source]
+  edges:   [HAS_CHUNK, PUBLISHED_BY, MENTIONS, ASSERTS, ABOUT, RELATED_TO, SAME_AS]
+  entity_types: [PERSON, ORG, GPE, LOC, EVENT, PRODUCT, WORK_OF_ART, MISC]
+
+entity_resolution:
+  variants: [naive, fuzzy, embedding]
+  fuzzy:
+    method: "token_set_ratio"   # rapidfuzz.fuzz.token_set_ratio
+    tau_f_grid: [88, 92]        # quarter-profile dev sweep
+  embedding:
+    encoder: "BAAI/bge-small-en-v1.5"
+    tau_e_grid: [0.83, 0.89]    # quarter-profile dev sweep
+    blocking:
+      require_same_type: true
+      require_token_overlap: true
+
+retrieval:
+  k_grid: [5, 10, 20]
+  ndcg_at: 10
+  bm25:
+    k1_grid: [1.2, 1.5, 1.8]
+    b_grid:  [0.50, 0.75, 0.85]
+  dense:
+    metric: "cosine"
+  graph:
+    hop_depth_grid: [1, 2]
+    # beta in s(c) = max_v [ s_seed(q,v) + beta / (1 + hops(v,c)) ]:
+    # seed-dominant, distance-monotone, but lets a strong seed's neighbor
+    # outrank a weak seed when their score gap exceeds beta/2 (dev-tuned).
+    expand_weight_grid: [0.05, 0.1, 0.2, 0.4]
+    seed_k: 10
+    expand_limit: 50
+  hybrid:
+    rrf_k: 60
+
+neo4j:
+  uri:      "bolt://neo4j:7687"
+  user:     "neo4j"
+  password: "${NEO4J_PASSWORD}"
+  database: "neo4j"
+  vector_index:
+    chunk_index_name:  "chunk_embedding_idx"
+    entity_index_name: "entity_embedding_idx"
+    hnsw_m: 16
+    hnsw_ef_construction: 100
+    similarity: "cosine"
+  fulltext_index:
+    chunk_index_name:  "chunk_fulltext_idx"
+    entity_index_name: "entity_fulltext_idx"
+
+reader:
+  backend: "openai"           # openai | ollama
+  model:   "gpt-4o-mini"
+  temperature: 0.0
+  max_tokens: 256
+
+evaluation:
+  bootstrap_resamples: 2500
+  permutation_iterations: 2500
+  alpha: 0.05
+  metrics_retrieval: [recall_at_k, mrr, ndcg_at_10]
+  metrics_qa: [exact_match, token_f1, abstention_accuracy]
+
+portability:
+  hotpotqa_sample_size: 62
+  twowikimqa_sample_size: 62
+  sample_seed: 42
+
+# Single-fact control-set synthesis (Phase 2, tests H1).
+# MultiHop-RAG has no single-fact questions, so we derive a matched control
+# set from the SAME corpus, grounding each question in exactly one evidence
+# statement. Answer-form is matched to the parent query family:
+#   inference_query -> entity | comparison_query -> yesno | temporal_query -> date
+single_fact:
+  backend: "openai"        # openai | heuristic (auto-falls back if no API key)
+  model: null              # null -> use the MODEL env var (OpenRouter slug)
+  temperature: 0.0
+  seed: 42
+  max_tokens: 256
+  max_per_family: 75       # quarter-scale cap; full experiment uses 300
+  cache: true              # reuse generations across runs (data/interim cache)
+  request_interval: 0.0    # seconds between API calls. 0 for paid/unthrottled
+                           # models; raise (e.g. 4.0) for free-tier per-minute caps.
+  max_retries: 5           # backoff attempts per call on 429/5xx

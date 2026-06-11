@@ -1,0 +1,22 @@
+# .dockerignore
+.git
+.gitignore
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+data/raw/*
+data/interim/*
+data/processed/*
+data/indexes/*
+artifacts/
+logs/
+*.log
+.env
+.DS_Store

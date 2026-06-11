@@ -1,0 +1,35 @@
+You are a relation-extraction engine. From the news passage below, emit a single
+JSON object that conforms strictly to the schema.
+
+ONTOLOGY:
+  Entity types: PERSON, ORG, GPE, LOC, EVENT, PRODUCT, WORK_OF_ART, MISC
+  Relation labels: WORKS_FOR, LOCATED_IN, PART_OF, ACQUIRED, FOUNDED, CEO_OF,
+                   PRODUCED, RELEASED_ON, REPORTED_BY, PARTICIPATED_IN,
+                   RELATED_TO  (fallback)
+
+OUTPUT JSON SCHEMA:
+{
+  "entities": [
+    {"surface": "<text span>", "type": "<one of entity types>"}
+  ],
+  "relations": [
+    {"head": "<surface>", "rel": "<one of relation labels>", "tail": "<surface>"}
+  ],
+  "claims": [
+    {"text": "<atomic factual statement, max 30 tokens>",
+     "supporting_entities": ["<surface>", ...]}
+  ]
+}
+
+RULES:
+1. Only output the JSON object. No prose, no markdown fences.
+2. Use the exact surface form as it appears in the passage.
+3. If no relations exist, return an empty list (do not invent).
+4. Each claim must be entailed by the passage.
+
+PASSAGE:
+"""
+{passage}
+"""
+
+JSON:

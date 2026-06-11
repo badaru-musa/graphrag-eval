@@ -1,0 +1,122 @@
+# docker-compose.yml
+
+x-common-env: &common-env
+  PYTHONUNBUFFERED: "1"
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  HF_HOME: /app/.cache/huggingface
+  EXPERIMENT_RUN_ID: ${EXPERIMENT_RUN_ID:-run_dev}
+
+services:
+  # --------------------------------------------------------------------------
+  # Neo4j 5.18+ with APOC + vector + fulltext indexes
+  # --------------------------------------------------------------------------
+  neo4j:
+    image: neo4j:5.22-community
+    container_name: gre-neo4j
+    restart: unless-stopped
+    ports:
+      - "7474:7474"     # HTTP browser
+      - "7687:7687"     # Bolt
+    environment:
+      NEO4J_AUTH: ${NEO4J_AUTH}
+      NEO4J_PLUGINS: '["apoc"]'
+      NEO4J_dbms_security_procedures_unrestricted: "apoc.*"
+      NEO4J_server_memory_heap_initial__size: ${NEO4J_HEAP_INITIAL:-512M}
+      NEO4J_server_memory_heap_max__size:     ${NEO4J_HEAP_MAX:-1G}
+      NEO4J_server_memory_pagecache_size:     ${NEO4J_PAGECACHE:-512M}
+      NEO4J_db_tx__log_rotation_retention__policy: "100M size"
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+      - neo4j_plugins:/plugins
+    healthcheck:
+      test: ["CMD-SHELL", "wget --quiet --tries=1 --spider http://localhost:7474 || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+    networks: [gre-net]
+
+  # --------------------------------------------------------------------------
+  # Optional local LLM server (used when extraction.backend=ollama_llm)
+  # Comment out if using OpenAI API only.
+  # --------------------------------------------------------------------------
+  # ollama:
+  #   image: ollama/ollama:0.3.6
+  #   container_name: gre-ollama
+  #   restart: unless-stopped
+  #   ports:
+  #     - "11434:11434"
+  #   volumes:
+  #     - ollama_data:/root/.ollama
+  #   # ---- GPU passthrough (NVIDIA Container Toolkit required on host) ----
+  #   deploy:
+  #     resources:
+  #       reservations:
+  #         devices:
+  #           - driver: nvidia
+  #             count: 1
+  #             capabilities: [gpu]
+  #   networks: [gre-net]
+
+  # --------------------------------------------------------------------------
+  # The main experiment runner. Mounts repo & data for persistence.
+  # --------------------------------------------------------------------------
+  runner:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: graphrag-eval:0.1.0
+    container_name: gre-runner
+    depends_on:
+      neo4j:
+        condition: service_healthy
+    environment:
+      <<: *common-env
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      # LLM model id (OpenRouter slug, e.g. google/gemma-4-31b-it:free).
+      # Single source of truth for single-fact synthesis, reader, and LLM extractor.
+      MODEL: ${MODEL:-}
+      OLLAMA_HOST: ${OLLAMA_HOST:-http://ollama:11434}
+      # Route all SentenceTransformer.encode() calls to the host MPS server.
+      # Unset (blank) = fall back to local CPU inside Docker.
+      EMBEDDING_SERVICE_URL: ${EMBEDDING_SERVICE_URL:-}
+      EMBEDDING_REQUIRE_DEVICE: ${EMBEDDING_REQUIRE_DEVICE:-}
+      REBEL_SERVICE_URL: ${REBEL_SERVICE_URL:-}
+      REBEL_REQUIRE_DEVICE: ${REBEL_REQUIRE_DEVICE:-}
+    extra_hosts:
+      # Ensures host.docker.internal resolves on both Docker Desktop (Mac/Win)
+      # and plain Docker Engine (Linux).
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./data:/app/data
+      - ./artifacts:/app/artifacts
+      - ./logs:/app/logs
+      - ./config:/app/config:ro
+      - hf_cache:/app/.cache/huggingface
+      - st_cache:/app/.cache/sentence-transformers
+    # ---- Optional GPU for REBEL extraction / embedding sweeps ----
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
+    networks: [gre-net]
+    # Keep the container alive so we can `docker compose exec runner gre phase1 ...`
+    entrypoint: ["sleep", "infinity"]
+
+volumes:
+  neo4j_data:
+  neo4j_logs:
+  neo4j_plugins:
+  # ollama_data:
+  hf_cache:
+  st_cache:
+
+networks:
+  gre-net:
+    driver: bridge

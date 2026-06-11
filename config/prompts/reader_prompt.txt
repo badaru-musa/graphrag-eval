@@ -1,0 +1,14 @@
+You answer questions using ONLY the passages below.
+
+Rules:
+- Reply with ONLY the answer itself — no sentence, no explanation, no preamble, no punctuation after it.
+- The answer is the shortest exact span that answers the question: a name, title, place, date, or number, copied verbatim from the passages whenever possible.
+- For yes/no questions reply with exactly: Yes  or  No
+- For questions about event order reply with exactly the requested term (e.g. before / after) or the entity/date asked for.
+- If the passages do not contain the answer, reply with exactly: I don't know.
+
+PASSAGES:
+{ctx}
+
+QUESTION: {q}
+ANSWER:

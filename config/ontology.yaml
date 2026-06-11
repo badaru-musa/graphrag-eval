@@ -1,0 +1,213 @@
+# config/ontology.yaml
+# =============================================================================
+# Knowledge-graph ontology — the single source of truth for the KG schema.
+#
+# Design principle (deep-research report §"Algorithms and modeling methodology"):
+# the ontology is MINIMAL BY DESIGN. A small schema reduces extraction variance
+# and keeps every retrieved graph neighbourhood grounded in chunk provenance, so
+# graph retrieval can be scored against the SAME chunk-level gold evidence as
+# BM25 and dense retrieval. A richer ontology would increase extraction noise
+# without improving the specific query families under test
+# (inference / comparison / temporal / null + the single-fact control set).
+#
+# This file is the human/agent-readable contract. The executable artifacts it
+# mirrors are:
+#   - config/config.yaml          -> ontology.nodes / ontology.edges / entity_types
+#   - config/neo4j/init.cypher    -> constraints + vector/fulltext indexes
+#   - config/prompts/extraction_prompt.txt -> entity types + relation labels
+# Keep all four in sync when the schema changes.
+# =============================================================================
+
+version: 1
+name: "minimal_news_kg"
+description: >
+  Provenance-bearing news knowledge graph for a query-stratified retrieval
+  study over the MultiHop-RAG corpus. Mirrors MultiHop-RAG's own construction
+  abstractions (claims, bridge-entities, bridge-topics) while anchoring every
+  node and edge to a recoverable chunk so retrieved context remains evaluable.
+
+# -----------------------------------------------------------------------------
+# NODES
+# Every node that can be returned by a retriever MUST carry enough provenance to
+# map it back to a gold-evidence chunk (chunk_id -> doc_id -> source).
+# `key` is the uniqueness-constrained property (see init.cypher).
+# `indexes` lists the semantic indexes built on the node (see init.cypher).
+# -----------------------------------------------------------------------------
+nodes:
+  - name: Document
+    key: doc_id
+    description: "A news article ingested from the MultiHop-RAG corpus."
+    properties:
+      doc_id:       {type: string,  required: true,  note: "Stable id; the article URL."}
+      title:        {type: string,  required: false}
+      url:          {type: string,  required: false}
+      published:    {type: string,  required: false, note: "ISO date; corpus window 2023-09-26..2023-12-26."}
+      category:     {type: string,  required: false, note: "One of the six MultiHop-RAG news categories."}
+      author:       {type: string,  required: false}
+      source_id:    {type: string,  required: false, note: "FK -> Source.source_id."}
+    indexes: []
+
+  - name: Chunk
+    key: chunk_id
+    description: >
+      A 256-token passage produced by the deterministic cl100k_base chunker
+      (32-token overlap). THE unit of gold relevance for every retriever.
+    properties:
+      chunk_id:     {type: string,  required: true}
+      doc_id:       {type: string,  required: true,  note: "FK -> Document.doc_id (provenance)."}
+      text:         {type: string,  required: true}
+      position:     {type: integer, required: true,  note: "0-based index of the chunk within its document."}
+      token_start:  {type: integer, required: false}
+      token_end:    {type: integer, required: false}
+      embedding:    {type: "list<float>(384)", required: true, note: "Frozen BAAI/bge-small-en-v1.5, L2-normalised."}
+    indexes: [vector, fulltext]      # chunk_embedding_idx, chunk_fulltext_idx
+
+  - name: Entity
+    key: canonical_id
+    description: >
+      A canonical named entity AFTER entity resolution. The canonical_id encodes
+      the coarse type (e.g. "PERSON::barack obama") so the same surface form under
+      different types never collapses. Aliases are retained for provenance even
+      after a merge (mitigates the over-merging failure mode in embedding ER).
+    properties:
+      canonical_id: {type: string,  required: true,  note: "Format '<TYPE>::<normalised-name>'."}
+      name:         {type: string,  required: true,  note: "Representative (longest) surface form."}
+      type:         {type: string,  required: true,  note: "One of entity_types below."}
+      aliases:      {type: "list<string>", required: true, note: "All merged surface forms (alias provenance)."}
+      embedding:    {type: "list<float>(384)", required: false, note: "Used by VectorCypher entity seeding + embedding ER."}
+    indexes: [vector, fulltext]      # entity_embedding_idx, entity_fulltext_idx
+
+  - name: Claim
+    key: claim_id
+    description: "An atomic factual statement asserted by a chunk (max ~30 tokens)."
+    properties:
+      claim_id:     {type: string,  required: true}
+      text:         {type: string,  required: true}
+      chunk_id:     {type: string,  required: true,  note: "FK -> Chunk.chunk_id (provenance)."}
+    indexes: []
+
+  - name: Topic
+    key: topic_id
+    description: "A high-level topical/bridge category linking claims and documents."
+    properties:
+      topic_id:     {type: string,  required: true}
+      label:        {type: string,  required: false}
+    indexes: []
+
+  - name: Source
+    key: source_id
+    description: "A publication / media outlet that produced one or more Documents."
+    properties:
+      source_id:    {type: string,  required: true}
+      name:         {type: string,  required: false}
+    indexes: []
+
+# -----------------------------------------------------------------------------
+# EDGES
+# `provenance: true` means the relationship instance carries a chunk_id (and
+# optionally a `rel` predicate label) so a traversed edge can be aligned back to
+# gold evidence rather than being an opaque, non-evaluable graph fact.
+# -----------------------------------------------------------------------------
+edges:
+  - name: HAS_CHUNK
+    from: Document
+    to: Chunk
+    cardinality: "1:N"
+    provenance: false
+    description: "Document is segmented into its ordered Chunks."
+
+  - name: PUBLISHED_BY
+    from: Document
+    to: Source
+    cardinality: "N:1"
+    provenance: false
+    description: "Document was published by a Source."
+
+  - name: MENTIONS
+    from: Chunk
+    to: Entity
+    cardinality: "N:M"
+    provenance: true
+    properties:
+      surface:  {type: string, note: "Exact surface span as it appeared in the chunk."}
+    description: "Chunk surface-mentions a (resolved) Entity. Primary seed-and-expand edge."
+
+  - name: ASSERTS
+    from: Chunk
+    to: Claim
+    cardinality: "1:N"
+    provenance: true
+    description: "Chunk asserts a factual Claim."
+
+  - name: ABOUT
+    from: Claim
+    to: Entity
+    cardinality: "N:M"
+    provenance: false
+    description: "Claim concerns / is about an Entity."
+
+  - name: RELATED_TO
+    from: Entity
+    to: Entity
+    cardinality: "N:M"
+    provenance: true
+    properties:
+      rel:      {type: string, note: "Predicate label; one of relation_labels below."}
+      chunk_id: {type: string, note: "Chunk that licensed this relation (evidence span)."}
+    description: >
+      An extracted typed relation between two Entities. The specific predicate is
+      stored on the `rel` property so the small fixed edge vocabulary does not
+      explode the schema while predicate semantics remain queryable.
+
+  - name: SAME_AS
+    from: Entity
+    to: Entity
+    cardinality: "N:M"
+    provenance: false
+    description: >
+      Entity-resolution merge/equivalence edge. Materialised only when an ER
+      variant collapses distinct mentions; retained to audit merge decisions and
+      to compute the graph compression ratio 1 - |V_resolved| / |V_naive|.
+
+# -----------------------------------------------------------------------------
+# CONTROLLED VOCABULARIES
+# -----------------------------------------------------------------------------
+
+# Coarse entity types. Embedding ER blocks candidate pairs by this type
+# (require_same_type) before any cosine comparison.
+entity_types:
+  - PERSON
+  - ORG
+  - GPE            # geo-political entity (countries, cities, states)
+  - LOC            # non-GPE locations
+  - EVENT
+  - PRODUCT
+  - WORK_OF_ART
+  - MISC           # fallback; REBEL output is mapped here unless re-typed
+
+# Closed set of relation predicates emitted on RELATED_TO.`rel`.
+# MUST match config/prompts/extraction_prompt.txt. RELATED_TO is the fallback
+# for any extracted relation that does not fit a specific label.
+relation_labels:
+  - WORKS_FOR
+  - LOCATED_IN
+  - PART_OF
+  - ACQUIRED
+  - FOUNDED
+  - CEO_OF
+  - PRODUCED
+  - RELEASED_ON
+  - REPORTED_BY
+  - PARTICIPATED_IN
+  - RELATED_TO     # fallback
+
+# -----------------------------------------------------------------------------
+# ENTITY RESOLUTION CONTRACT (informational; thresholds live in config.yaml)
+# All three variants operate WITHIN a coarse entity-type block. The graph build
+# holds the extractor frozen and varies only this axis, so any downstream change
+# is attributable to ER quality (report H2), not extraction drift.
+# -----------------------------------------------------------------------------
+entity_resolution:
+  naive:     "1[norm(a) == norm(b)]  — NFKC + casefold + punctuation strip."
+  fuzzy:     "1[rapidfuzz.token_set_ratio(a, b) >= tau_f]  within same type."
+  embedding: "1[cos(e_a, e_b) >= tau_e  AND  type(a) == type(b)]  with >=1 shared content token (blocking)."

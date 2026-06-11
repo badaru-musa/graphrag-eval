@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+.eggs/
+.venv/
+venv/
+*.egg
+
+# Env / secrets
+.env
+
+# Testing / linting
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Data / artifacts (large, generated at runtime)
+data/raw/*
+data/interim/*
+data/processed/*
+data/indexes/*
+artifacts/
+logs/
+
+# Root-level data files (corpus + generation cache)
+articles.parquet
+single_fact_cache.jsonl
+
+# OS
+.DS_Store
+Thumbs.db
